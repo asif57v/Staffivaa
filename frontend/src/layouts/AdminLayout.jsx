@@ -50,7 +50,14 @@ const ROUTE_NOTIFICATION_TYPES = {
   '/admin/individual-bookings': ['INDIVIDUAL_BOOKING_PENDING'],
   '/admin/enterprise-requests': ['ENTERPRISE_DIRECT_REQUEST'],
   '/admin/reports': ['SUPPORT_TICKET_CREATED'],
+  '/admin/business-verification': ['VENDOR_VERIFICATION_SUBMITTED', 'CORPORATE_VERIFICATION_SUBMITTED'],
 }
+
+// These notification types already show their own toast via a dedicated socket event.
+const NOTIF_TYPES_WITH_OWN_TOAST = new Set(['CORPORATE_CLIENT_REQUEST', 'ENTERPRISE_DIRECT_REQUEST'])
+
+// `admin_notification` events that are just the result of an admin's own action — refresh data, no ring.
+const SILENT_ADMIN_EVENT_TYPES = new Set(['SALARY_RELEASED_SUCCESS', 'PAYROLL_PAYMENT_VERIFIED'])
 
 export function AdminLayout() {
   const { pathname } = useLocation()
@@ -118,47 +125,81 @@ export function AdminLayout() {
     }
 
     socket.on('dashboard:updated', handleDashboardUpdate)
-    socket.on('notification:new', (newNotif) => {
-      dispatch(workforceApi.util.invalidateTags(['Notifications']))
-      if (typeof window !== 'undefined' && 'Notification' in window && window.Notification.permission === 'granted') {
-        new window.Notification(newNotif.title, { body: newNotif.body })
-      }
-    })
     socket.on('booking:updated', handleDashboardUpdate)
     socket.on('attendance:updated', handleDashboardUpdate)
     socket.on('wallet:updated', handleDashboardUpdate)
 
-    // Ring on every kind of new request: individual, corporate, enterprise.
+    // Ring on every incoming request/alert for admin: individual user, corporate, enterprise,
+    // vendor, labour KYC, withdrawals, refunds, payments… Only results of the admin's own actions stay silent.
     bindAdminRingUnlock()
-    const refreshCounts = () => dispatch(workforceApi.util.invalidateTags(['AdminDashboard']))
-    const onIndividualRequest = () => {
+    const refreshCounts = () => dispatch(workforceApi.util.invalidateTags(['AdminDashboard', 'Notifications']))
+    const ringAndRefresh = () => {
       playAdminRing()
       refreshCounts()
     }
+
+    const onNotificationNew = (newNotif) => {
+      ringAndRefresh()
+      // Corporate / enterprise requests already get a dedicated toast from their own events below.
+      if (!NOTIF_TYPES_WITH_OWN_TOAST.has(newNotif?.type)) {
+        toast(newNotif?.body ? `${newNotif.title}: ${newNotif.body}` : newNotif?.title || 'New notification', {
+          icon: '🔔',
+          id: `notif-${newNotif?._id || newNotif?.title}`,
+          duration: 6000,
+        })
+      }
+      if (typeof window !== 'undefined' && 'Notification' in window && window.Notification.permission === 'granted') {
+        new window.Notification(newNotif?.title || 'Staffivaa', { body: newNotif?.body || '' })
+      }
+    }
+    const onIndividualRequest = () => ringAndRefresh()
     const onCorporateRequest = (payload) => {
-      playAdminRing()
-      refreshCounts()
+      ringAndRefresh()
       toast(`New corporate request ${payload?.reference || ''} from ${payload?.clientName || 'a client'}`, {
         icon: '🏢',
         id: `corp-${payload?.requestId}`,
       })
     }
+    // Enterprise daily/hourly requests + their payments: live refresh over socket.io (no polling).
+    const refreshEnterpriseDirect = () =>
+      dispatch(workforceApi.util.invalidateTags(['AdminEnterpriseDirectRequests', 'DirectPayments', 'EnterpriseJobs']))
     const onAdminNotification = (payload) => {
-      if (payload?.type !== 'ENTERPRISE_DIRECT_REQUEST') return
-      playAdminRing()
-      refreshCounts()
-      toast(payload?.message || 'New enterprise request', { icon: '📥', id: `ent-${payload?.jobId}` })
+      refreshEnterpriseDirect()
+      if (SILENT_ADMIN_EVENT_TYPES.has(payload?.type)) {
+        refreshCounts()
+        return
+      }
+      ringAndRefresh()
+      toast(payload?.message || 'New enterprise update', {
+        icon: '📥',
+        id: `admin-${payload?.type}-${payload?.jobId || payload?.message}`,
+      })
     }
+    const onVendorAlert = (notif) => {
+      ringAndRefresh()
+      toast(notif?.body || notif?.title || 'New vendor request', { icon: '🧰', id: `vendor-${notif?._id}` })
+    }
+    const onQuotationResponse = () => ringAndRefresh()
+
+    socket.on('notification:new', onNotificationNew)
     socket.on('individual_booking_pending', onIndividualRequest)
     socket.on('corporate_client_request_created', onCorporateRequest)
     socket.on('admin_notification', onAdminNotification)
+    socket.on('new_notification', onVendorAlert)
+    socket.on('corporate_responded_quotation', onQuotationResponse)
+    socket.on('enterprise_direct_updated', refreshEnterpriseDirect)
+    socket.on('enterprise_jobs_updated', refreshEnterpriseDirect)
 
     return () => {
+      socket.off('notification:new', onNotificationNew)
       socket.off('individual_booking_pending', onIndividualRequest)
       socket.off('corporate_client_request_created', onCorporateRequest)
       socket.off('admin_notification', onAdminNotification)
+      socket.off('new_notification', onVendorAlert)
+      socket.off('corporate_responded_quotation', onQuotationResponse)
+      socket.off('enterprise_direct_updated', refreshEnterpriseDirect)
+      socket.off('enterprise_jobs_updated', refreshEnterpriseDirect)
       socket.off('dashboard:updated', handleDashboardUpdate)
-      socket.off('notification:new')
       socket.off('booking:updated', handleDashboardUpdate)
       socket.off('attendance:updated', handleDashboardUpdate)
       socket.off('wallet:updated', handleDashboardUpdate)

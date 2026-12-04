@@ -9,6 +9,7 @@ import { logAudit } from '../utils/auditLogger.js'
 import { emitToRole, emitToUser } from '../utils/socket.js'
 import { triggerNotification } from '../utils/notificationTrigger.js'
 import { parseWorkerPayRate } from './enterpriseDirectPaymentController.js'
+import { distanceKmBetween } from '../utils/geo.js'
 
 /** GET /api/admin/enterprise/companies */
 export const getEnterpriseCompanies = asyncHandler(async (req, res) => {
@@ -231,6 +232,7 @@ export const respondEnterpriseDirectRequest = asyncHandler(async (req, res) => {
     jobId: job._id,
     adminRequestStatus: job.adminRequestStatus,
   })
+  emitToRole('admin', 'enterprise_direct_updated', { type: 'responded', jobId: job._id })
 
   await logAudit({
     adminId: req.user._id,
@@ -249,7 +251,20 @@ export const respondEnterpriseDirectRequest = asyncHandler(async (req, res) => {
 const ASSIGNED_WORKER_SELECT = 'fullName phone profileImageUrl labourProfile.availabilityStatus labourProfile.kycStatus'
 const escapeRegex = (str) => String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
-/** GET /api/admin/enterprise/direct-requests/:id/matching-workers - Labour whose skills match the request */
+const MATCHING_WORKERS_LIMIT = 100
+
+/** Worker's saved location (registered/home), falling back to the last live location from the app. */
+const workerLatLng = (lp = {}) => {
+  if (lp.locationLat != null && lp.locationLng != null) return [lp.locationLat, lp.locationLng]
+  if (lp.currentLocation?.lat != null && lp.currentLocation?.lng != null) return [lp.currentLocation.lat, lp.currentLocation.lng]
+  return [null, null]
+}
+
+/**
+ * GET /api/admin/enterprise/direct-requests/:id/matching-workers - Labour whose skills match the request.
+ * Sorted nearest-first to the request's location (workers without a saved location go last).
+ * Optional `radiusKm` keeps only workers within that distance; those without a location are then excluded.
+ */
 export const getDirectRequestMatchingWorkers = asyncHandler(async (req, res) => {
   const job = await EnterpriseJob.findOne({ _id: req.params.id, dispatchMode: 'admin' }).populate('categoryId', 'name')
   if (!job) {
@@ -257,6 +272,10 @@ export const getDirectRequestMatchingWorkers = asyncHandler(async (req, res) => 
   }
 
   const { search, showAll } = req.query
+  const radiusNum = Number(req.query.radiusKm)
+  const radiusKm = Number.isFinite(radiusNum) && radiusNum > 0 ? radiusNum : null
+  const [jobLng, jobLat] = job.locationPoint?.coordinates || []
+  const jobHasLocation = distanceKmBetween(jobLat, jobLng, jobLat, jobLng) != null
   const and = [
     { role: USER_ROLES.LABOUR },
     { isActive: { $ne: false } },
@@ -276,17 +295,39 @@ export const getDirectRequestMatchingWorkers = asyncHandler(async (req, res) => 
     and.push({ $or: [{ fullName: rx }, { phone: rx }] })
   }
 
-  const workers = await User.find({ $and: and })
-    .select('fullName phone profileImageUrl labourProfile.availabilityStatus labourProfile.kycStatus labourProfile.skills labourProfile.categoryIds')
+  // Distance sorting needs the whole candidate set before trimming, so fetch wider when the job has a location.
+  const candidates = await User.find({ $and: and })
+    .select(
+      'fullName phone profileImageUrl labourProfile.availabilityStatus labourProfile.kycStatus labourProfile.skills ' +
+        'labourProfile.categoryIds labourProfile.locationLat labourProfile.locationLng labourProfile.currentLocation',
+    )
     .populate('labourProfile.categoryIds', 'name')
     .sort({ fullName: 1 })
-    .limit(100)
+    .limit(jobHasLocation ? 2000 : MATCHING_WORKERS_LIMIT)
     .lean()
 
   const assignedIds = new Set(job.assignedWorkers.filter((w) => w.workerId).map((w) => String(w.workerId)))
 
+  let workers = candidates.map((w) => {
+    const { locationLat, locationLng, currentLocation, ...labourProfile } = w.labourProfile || {}
+    const [lat, lng] = workerLatLng(w.labourProfile)
+    return {
+      ...w,
+      labourProfile,
+      distanceKm: jobHasLocation ? distanceKmBetween(lat, lng, jobLat, jobLng) : null,
+      isAssigned: assignedIds.has(String(w._id)),
+    }
+  })
+
+  if (jobHasLocation) {
+    if (radiusKm) workers = workers.filter((w) => w.distanceKm != null && w.distanceKm <= radiusKm)
+    // Nearest first; workers without a location keep name order at the end (sort is stable)
+    workers.sort((a, b) => (a.distanceKm ?? Infinity) - (b.distanceKm ?? Infinity))
+  }
+
   return sendSuccess(res, {
-    data: workers.map((w) => ({ ...w, isAssigned: assignedIds.has(String(w._id)) })),
+    data: workers.slice(0, MATCHING_WORKERS_LIMIT),
+    meta: { jobHasLocation, radiusKm: jobHasLocation ? radiusKm : null, totalMatched: workers.length },
   })
 })
 
@@ -394,6 +435,7 @@ export const assignDirectRequestWorkers = asyncHandler(async (req, res) => {
     req,
   })
 
+  emitToRole('admin', 'enterprise_direct_updated', { type: 'workers_assigned', jobId: job._id })
   return sendSuccess(res, { message: `${newEntries.length} worker(s) assigned`, data: job })
 })
 
@@ -423,6 +465,7 @@ export const removeDirectRequestWorker = asyncHandler(async (req, res) => {
     req,
   })
 
+  emitToRole('admin', 'enterprise_direct_updated', { type: 'worker_removed', jobId: job._id })
   return sendSuccess(res, { message: `${removedName} removed`, data: job })
 })
 
@@ -471,5 +514,6 @@ export const updateDirectRequestWorkerPay = asyncHandler(async (req, res) => {
     req,
   })
 
+  emitToRole('admin', 'enterprise_direct_updated', { type: 'pay_updated', jobId: job._id })
   return sendSuccess(res, { message: `${entry.name || 'Worker'}'s pay set to ₹${payRate} / ${unit}`, data: job })
 })

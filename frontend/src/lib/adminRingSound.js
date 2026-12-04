@@ -1,17 +1,43 @@
 /**
- * Phone-style ring for the admin panel when a new request (individual / corporate / enterprise) arrives.
+ * Phone-style ring for the admin panel when any new request arrives
+ * (individual user, corporate, enterprise, vendor, labour KYC, withdrawals, refunds…).
  * Synthesised with Web Audio so no audio asset is needed. Browsers only allow audio after a user gesture,
  * so the context is unlocked on the admin's first click/tap/key press.
  */
 let ctx = null
+let master = null
 let unlockBound = false
-let lastRingAt = 0
+let ringingUntil = 0
+let pendingRing = false // a request arrived while audio was still locked by the browser
+
+const RING_CYCLES = 5 // number of ring bursts
+const CYCLE_GAP = 1.5 // seconds between the start of each burst
+const BEEPS_PER_CYCLE = 6 // alternating high/low beeps in one burst
+const BEEP_LEN = 0.16
+const BEEP_STEP = 0.19
+const PEAK_GAIN = 0.9 // per-beep loudness (master compressor keeps it from clipping)
+
+// Total ring length in ms (~7.5s) — used so overlapping events don't stack rings on top of each other.
+const RING_DURATION_MS = Math.ceil(((RING_CYCLES - 1) * CYCLE_GAP + BEEPS_PER_CYCLE * BEEP_STEP + 0.2) * 1000)
 
 function getContext() {
   if (typeof window === 'undefined') return null
   const AudioCtx = window.AudioContext || window.webkitAudioContext
   if (!AudioCtx) return null
-  if (!ctx) ctx = new AudioCtx()
+  if (!ctx) {
+    ctx = new AudioCtx()
+    // Master chain: compressor lets us push the volume up without harsh distortion.
+    const comp = ctx.createDynamicsCompressor()
+    comp.threshold.setValueAtTime(-10, ctx.currentTime)
+    comp.knee.setValueAtTime(6, ctx.currentTime)
+    comp.ratio.setValueAtTime(4, ctx.currentTime)
+    comp.attack.setValueAtTime(0.003, ctx.currentTime)
+    comp.release.setValueAtTime(0.1, ctx.currentTime)
+    master = ctx.createGain()
+    master.gain.setValueAtTime(1, ctx.currentTime)
+    master.connect(comp)
+    comp.connect(ctx.destination)
+  }
   return ctx
 }
 
@@ -22,7 +48,15 @@ export function bindAdminRingUnlock() {
   const unlock = () => {
     try {
       const c = getContext()
-      if (c && c.state === 'suspended') c.resume()
+      if (!c) return
+      const flushPending = () => {
+        if (pendingRing && c.state === 'running') {
+          pendingRing = false
+          scheduleRing(c)
+        }
+      }
+      if (c.state !== 'running') c.resume().then(flushPending).catch(() => {})
+      else flushPending()
     } catch {
       /* ignore */
     }
@@ -30,38 +64,75 @@ export function bindAdminRingUnlock() {
   ;['pointerdown', 'keydown', 'touchstart'].forEach((evt) => window.addEventListener(evt, unlock, { passive: true }))
 }
 
+/** One beep = a sine fundamental + a quieter square overtone, which sounds much louder/brighter than a pure sine. */
 function beep(c, startAt, freq, duration) {
-  const osc = c.createOscillator()
   const gain = c.createGain()
-  osc.type = 'sine'
-  osc.frequency.setValueAtTime(freq, startAt)
   gain.gain.setValueAtTime(0.0001, startAt)
-  gain.gain.exponentialRampToValueAtTime(0.35, startAt + 0.02)
+  gain.gain.exponentialRampToValueAtTime(PEAK_GAIN, startAt + 0.015)
+  gain.gain.setValueAtTime(PEAK_GAIN, startAt + duration - 0.04)
   gain.gain.exponentialRampToValueAtTime(0.0001, startAt + duration)
-  osc.connect(gain)
-  gain.connect(c.destination)
-  osc.start(startAt)
-  osc.stop(startAt + duration + 0.02)
+  gain.connect(master)
+
+  const sine = c.createOscillator()
+  sine.type = 'sine'
+  sine.frequency.setValueAtTime(freq, startAt)
+  sine.connect(gain)
+
+  const squareGain = c.createGain()
+  squareGain.gain.setValueAtTime(0.18, startAt)
+  squareGain.connect(gain)
+  const square = c.createOscillator()
+  square.type = 'square'
+  square.frequency.setValueAtTime(freq, startAt)
+  square.connect(squareGain)
+
+  sine.start(startAt)
+  square.start(startAt)
+  sine.stop(startAt + duration + 0.02)
+  square.stop(startAt + duration + 0.02)
 }
 
-/** Rings 3 times (two-tone bursts, ~3.5s). Several requests arriving together ring only once. */
+/**
+ * Rings 5 times (two-tone bursts, ~7.5s total), louder than a plain chime.
+ * If several requests arrive while it is already ringing, the current ring simply continues (no stacking).
+ */
 export function playAdminRing() {
   try {
-    const nowMs = Date.now()
-    if (nowMs - lastRingAt < 3000) return
-    lastRingAt = nowMs
+    if (Date.now() < ringingUntil) return
 
     const c = getContext()
     if (!c) return
-    if (c.state === 'suspended') c.resume().catch(() => {})
+    if (c.state !== 'running') {
+      // Autoplay still locked (no click since page load): try to resume; if the browser refuses,
+      // remember the ring and play it on the admin's next click/tap/key press instead of dropping it.
+      pendingRing = true
+      c.resume()
+        .then(() => {
+          if (c.state === 'running' && pendingRing) {
+            pendingRing = false
+            scheduleRing(c)
+          }
+        })
+        .catch(() => {})
+      return
+    }
+    pendingRing = false
+    scheduleRing(c)
+  } catch {
+    /* audio blocked or unsupported — the toast/notification still shows */
+  }
+}
 
+function scheduleRing(c) {
+  if (Date.now() < ringingUntil) return
+  ringingUntil = Date.now() + RING_DURATION_MS
+  try {
     const t0 = c.currentTime + 0.05
-    for (let i = 0; i < 3; i += 1) {
-      const t = t0 + i * 1.2
-      beep(c, t, 880, 0.18)
-      beep(c, t + 0.22, 1046.5, 0.18)
-      beep(c, t + 0.44, 880, 0.18)
-      beep(c, t + 0.66, 1046.5, 0.18)
+    for (let i = 0; i < RING_CYCLES; i += 1) {
+      const t = t0 + i * CYCLE_GAP
+      for (let j = 0; j < BEEPS_PER_CYCLE; j += 1) {
+        beep(c, t + j * BEEP_STEP, j % 2 === 0 ? 880 : 1174.66, BEEP_LEN)
+      }
     }
   } catch {
     /* audio blocked or unsupported — the toast/notification still shows */

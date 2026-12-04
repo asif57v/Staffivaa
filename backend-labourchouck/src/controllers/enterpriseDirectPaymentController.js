@@ -184,6 +184,9 @@ export const payDirectJob = asyncHandler(async (req, res) => {
     }).catch((err) => console.error('[Admin Notification Error]:', err.message))
   }
 
+  // Live refresh for every open admin tab (payments panel + request list)
+  emitToRole('admin', 'enterprise_direct_updated', { type: 'enterprise_paid', jobId: job._id })
+
   return sendSuccess(res, { message: `${inr(amount)} paid successfully`, data: { payment, walletBalance: wallet.balance } })
 })
 
@@ -360,6 +363,7 @@ export const payoutAssignedWorker = asyncHandler(async (req, res) => {
   })
 
   emitToUser('enterprise', String(job.enterpriseId), 'enterprise_jobs_updated', { type: 'worker_paid', jobId: job._id })
+  emitToRole('admin', 'enterprise_direct_updated', { type: 'worker_paid', jobId: job._id })
 
   const fresh = await EnterpriseJob.findById(job._id).select('assignedWorkers')
   const marginNote = commissionAmount ? ` · Staffivaa keeps ${inr(commissionAmount)}` : ''

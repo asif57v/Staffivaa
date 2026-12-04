@@ -21,7 +21,9 @@ const MANUAL_MODES = [
 
 /** Reminder, enterprise payments and per-worker payouts for an accepted daily/hourly request */
 export function AdminDirectJobPayoutPanel({ job }) {
-  const { data } = useGetAdminDirectPaymentsQuery({ jobId: job._id }, { pollingInterval: 30000, refetchOnMountOrArgChange: true })
+  // No polling: this panel renders once per accepted request, so a timer here fired one API call per card
+  // every 30s. Fresh data comes from the 'DirectPayments' tag (payout mutation + admin socket events).
+  const { data } = useGetAdminDirectPaymentsQuery({ jobId: job._id }, { refetchOnMountOrArgChange: true })
   const payments = data?.data?.payments ?? []
   const [sendReminder, { isLoading: reminding }] = useSendDirectRequestReminderMutation()
   const [payout, { isLoading: paying }] = usePayoutDirectRequestWorkerMutation()

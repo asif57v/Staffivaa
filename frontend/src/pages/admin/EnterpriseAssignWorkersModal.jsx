@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { X, Search, UserPlus, Users, Plus, Trash2, CheckCircle2 } from 'lucide-react'
+import { X, Search, UserPlus, Users, Plus, Trash2, CheckCircle2, MapPin } from 'lucide-react'
 import toast from 'react-hot-toast'
 import {
   useGetDirectRequestMatchingWorkersQuery,
@@ -14,12 +14,18 @@ const AVAILABILITY_BADGE = {
 
 const emptyExternal = () => ({ name: '', phone: '' })
 
+// Distance filter around the request's location (null = any distance, still sorted nearest-first)
+const RADIUS_OPTIONS = [null, 5, 10, 25, 50]
+
+const formatKm = (km) => (km < 1 ? `${Math.round(km * 1000)} m` : `${km.toLocaleString('en-IN')} km`)
+
 /** Assign registered (skill-matched) and/or unregistered workers to an enterprise daily/hourly request */
 export function EnterpriseAssignWorkersModal({ job, onClose }) {
   const [tab, setTab] = useState('registered')
   const [searchInput, setSearchInput] = useState('')
   const [search, setSearch] = useState('')
   const [showAll, setShowAll] = useState(false)
+  const [radiusKm, setRadiusKm] = useState(null)
   const [selectedIds, setSelectedIds] = useState([])
   const [externalRows, setExternalRows] = useState([emptyExternal()])
 
@@ -49,10 +55,12 @@ export function EnterpriseAssignWorkersModal({ job, onClose }) {
     return () => clearTimeout(t)
   }, [searchInput])
 
-  const { data, isFetching } = useGetDirectRequestMatchingWorkersQuery({ id: job._id, search, showAll })
+  const { data, isFetching } = useGetDirectRequestMatchingWorkersQuery({ id: job._id, search, showAll, radiusKm })
   const [assignWorkers, { isLoading: assigning }] = useAssignDirectRequestWorkersMutation()
 
   const workers = data?.data ?? []
+  // Until the first response arrives, assume the request has a location so the filter doesn't flicker
+  const jobHasLocation = data?.meta?.jobHasLocation ?? true
   const alreadyAssigned = job.assignedWorkers?.length || 0
   const remaining = Math.max(0, (job.numberOfWorkers || 0) - alreadyAssigned)
   const filledExternal = externalRows.filter((r) => r.name.trim() || r.phone.trim())
@@ -205,11 +213,44 @@ export function EnterpriseAssignWorkersModal({ job, onClose }) {
                 </label>
               </div>
 
+              {/* Distance from the request location */}
+              <div className="rounded-xl bg-slate-50 p-3 ring-1 ring-slate-100">
+                <p className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-600">
+                  <MapPin className="h-3.5 w-3.5 shrink-0 text-brand" />
+                  <span className="truncate">{job.locationText || 'Request location'}</span>
+                </p>
+                {jobHasLocation ? (
+                  <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                    <span className="mr-1 text-[11px] font-bold text-slate-500">Within</span>
+                    {RADIUS_OPTIONS.map((r) => (
+                      <button
+                        key={r ?? 'any'}
+                        type="button"
+                        onClick={() => setRadiusKm(r)}
+                        className={`rounded-full px-3 py-1 text-[11px] font-bold ring-1 transition ${
+                          radiusKm === r ? 'bg-brand text-white ring-brand' : 'bg-white text-slate-600 ring-slate-200 hover:ring-brand/30'
+                        }`}
+                      >
+                        {r ? `${r} km` : 'Any distance'}
+                      </button>
+                    ))}
+                    <span className="ml-1 text-[11px] text-slate-500">· nearest first</span>
+                  </div>
+                ) : (
+                  <p className="mt-1.5 text-[11px] text-amber-700">
+                    This request has no map location, so workers can't be sorted or filtered by distance.
+                  </p>
+                )}
+              </div>
+
               {isFetching && <p className="py-6 text-center text-xs text-slate-500">Loading workers…</p>}
 
               {!isFetching && workers.length === 0 && (
                 <p className="py-6 text-center text-xs text-slate-500">
-                  No {showAll ? '' : 'skill-matched '}workers found. Try “Show all workers” or add an unregistered worker.
+                  No {showAll ? '' : 'skill-matched '}workers found{radiusKm && jobHasLocation ? ` within ${radiusKm} km` : ''}.{' '}
+                  {radiusKm && jobHasLocation
+                    ? 'Try a bigger distance, “Show all workers”, or add an unregistered worker.'
+                    : 'Try “Show all workers” or add an unregistered worker.'}
                 </p>
               )}
 
@@ -257,6 +298,16 @@ export function EnterpriseAssignWorkersModal({ job, onClose }) {
                             </p>
                           </div>
                           <div className="flex shrink-0 flex-col items-end gap-1">
+                            {jobHasLocation && (
+                              <span
+                                className={`inline-flex items-center gap-0.5 text-[11px] font-black ${
+                                  w.distanceKm != null ? 'text-slate-800' : 'font-semibold text-slate-400'
+                                }`}
+                              >
+                                <MapPin className="h-3 w-3" />
+                                {w.distanceKm != null ? `${formatKm(w.distanceKm)} away` : 'No location'}
+                              </span>
+                            )}
                             <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold capitalize ${AVAILABILITY_BADGE[availability] || AVAILABILITY_BADGE.offline}`}>
                               {availability}
                             </span>

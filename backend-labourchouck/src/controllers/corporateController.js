@@ -128,6 +128,17 @@ export const submitCorporateVerification = asyncHandler(async (req, res) => {
   req.user.corporateProfile.documentsSubmittedAt = new Date()
   req.user.corporateProfile.reviewNote = undefined
   await req.user.save()
+
+  // Alert admins (in-app + socket ring + push) that a corporate client is waiting for verification
+  triggerNotification({
+    userId: null,
+    title: 'Corporate Verification Submitted',
+    body: `${req.user.corporateProfile?.companyName || req.user.fullName || req.user.phone || 'A corporate client'} submitted documents for verification.`,
+    type: 'CORPORATE_VERIFICATION_SUBMITTED',
+    relatedId: req.user._id,
+    relatedModel: 'User',
+  }).catch((err) => console.error('[Admin Notification Error]:', err.message))
+
   sendSuccess(res, {
     message: 'Verification submitted — our team will review your documents shortly',
     data: { user: req.user.toSafeObject() },

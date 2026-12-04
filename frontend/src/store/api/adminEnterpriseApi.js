@@ -41,9 +41,9 @@ export const adminEnterpriseApi = baseApi.injectEndpoints({
       invalidatesTags: ['AdminEnterpriseDirectRequests', 'AdminEnterpriseJob', 'EnterpriseJobs'],
     }),
     getDirectRequestMatchingWorkers: builder.query({
-      query: ({ id, search, showAll }) => ({
+      query: ({ id, search, showAll, radiusKm }) => ({
         url: `/admin/enterprise/direct-requests/${id}/matching-workers`,
-        params: { search: search || undefined, showAll: showAll ? 'true' : undefined },
+        params: { search: search || undefined, showAll: showAll ? 'true' : undefined, radiusKm: radiusKm || undefined },
       }),
       providesTags: ['AdminEnterpriseDirectRequests'],
     }),
@@ -84,7 +84,7 @@ export const adminEnterpriseApi = baseApi.injectEndpoints({
         method: 'POST',
         body,
       }),
-      invalidatesTags: ['AdminEnterpriseDirectRequests', 'EnterpriseJobs'],
+      invalidatesTags: ['AdminEnterpriseDirectRequests', 'EnterpriseJobs', 'DirectPayments'],
     }),
     getAdminDirectPayments: builder.query({
       query: (params) => ({ url: '/admin/enterprise/direct-payments', params }),

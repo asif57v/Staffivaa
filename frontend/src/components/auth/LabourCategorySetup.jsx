@@ -115,6 +115,16 @@ export function LabourCategorySetup({ variant = 'app', onComplete }) {
     return s
   }, [groups, meta.tradeKind])
 
+  // Every category the server currently offers (active only). Saved picks that an admin has since
+  // deleted/deactivated are not in here, and must not be sent back or the save is rejected.
+  const availableCategoryIds = useMemo(() => {
+    const s = new Set()
+    for (const g of groups) {
+      for (const c of g.categories || []) s.add(categoryId(c))
+    }
+    return s
+  }, [groups])
+
   const tradeSelectedCount = useMemo(
     () => [...selected].filter((id) => tradeCategoryIds.has(id)).length,
     [selected, tradeCategoryIds],
@@ -223,7 +233,7 @@ export function LabourCategorySetup({ variant = 'app', onComplete }) {
     }
     setSaving(true)
     try {
-      const res = await updateMyLabourCategories([...selected])
+      const res = await updateMyLabourCategories([...selected].filter((id) => availableCategoryIds.has(id)))
       dispatch(setUser(res.data.user))
       onComplete?.()
     } catch (e) {

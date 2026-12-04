@@ -23,6 +23,7 @@ import {
 } from '../utils/vendorVerification.js'
 import { emitToCorporate, emitToRole } from '../utils/socket.js'
 import { sendNotificationToUser } from '../services/notificationService.js'
+import { triggerNotification } from '../utils/notificationTrigger.js'
 import { payrollService } from '../services/payroll.service.js'
 import LocationMatchingService from '../services/LocationMatchingService.js'
 
@@ -149,6 +150,16 @@ export const submitVendorVerification = asyncHandler(async (req, res) => {
   req.user.contractorProfile.documentsSubmittedAt = new Date()
   req.user.contractorProfile.reviewNote = undefined
   await req.user.save()
+
+  // Alert admins (in-app + socket ring + push) that a vendor is waiting for verification
+  triggerNotification({
+    userId: null,
+    title: 'Vendor Verification Submitted',
+    body: `${req.user.contractorProfile?.companyName || req.user.fullName || req.user.phone || 'A vendor'} submitted documents for verification.`,
+    type: 'VENDOR_VERIFICATION_SUBMITTED',
+    relatedId: req.user._id,
+    relatedModel: 'User',
+  }).catch((err) => console.error('[Admin Notification Error]:', err.message))
   sendSuccess(res, {
     message: 'Verification submitted — our team will review your documents shortly',
     data: { user: req.user.toSafeObject() },

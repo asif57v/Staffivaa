@@ -388,6 +388,7 @@ async function notifyAdminsOfDirectRequest(enterpriseId, job) {
     }
 
     emitToRole('admin', 'admin_notification', { type: 'ENTERPRISE_DIRECT_REQUEST', message: body, jobId: job._id })
+    emitToRole('admin', 'enterprise_direct_updated', { type: 'created', jobId: job._id })
   } catch (err) {
     console.error('[Enterprise Direct Request Notification Error]:', err)
   }
