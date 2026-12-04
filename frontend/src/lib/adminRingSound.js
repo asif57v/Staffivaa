@@ -49,6 +49,17 @@ export function bindAdminRingUnlock() {
     try {
       const c = getContext()
       if (!c) return
+      // iOS Safari only unlocks Web Audio if a sound actually starts inside the gesture handler:
+      // play a 1-sample silent buffer synchronously here.
+      try {
+        const buf = c.createBuffer(1, 1, 22050)
+        const src = c.createBufferSource()
+        src.buffer = buf
+        src.connect(c.destination)
+        src.start(0)
+      } catch {
+        /* ignore */
+      }
       const flushPending = () => {
         if (pendingRing && c.state === 'running') {
           pendingRing = false
@@ -61,7 +72,10 @@ export function bindAdminRingUnlock() {
       /* ignore */
     }
   }
-  ;['pointerdown', 'keydown', 'touchstart'].forEach((evt) => window.addEventListener(evt, unlock, { passive: true }))
+  // Mobile browsers count `touchend` / `click` (not `touchstart`) as the user activation that may start audio.
+  ;['pointerdown', 'pointerup', 'keydown', 'touchstart', 'touchend', 'click'].forEach((evt) =>
+    window.addEventListener(evt, unlock, { passive: true }),
+  )
 }
 
 /** One beep = a sine fundamental + a quieter square overtone, which sounds much louder/brighter than a pure sine. */
@@ -123,9 +137,23 @@ export function playAdminRing() {
   }
 }
 
+function vibrateRing() {
+  try {
+    // Android Chrome: buzz along with the ring (ignored on iOS / desktop). Needs a prior tap on the page.
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      const pattern = []
+      for (let i = 0; i < RING_CYCLES; i += 1) pattern.push(BEEPS_PER_CYCLE * BEEP_STEP * 1000, (CYCLE_GAP - BEEPS_PER_CYCLE * BEEP_STEP) * 1000)
+      navigator.vibrate(pattern.map(Math.round))
+    }
+  } catch {
+    /* ignore */
+  }
+}
+
 function scheduleRing(c) {
   if (Date.now() < ringingUntil) return
   ringingUntil = Date.now() + RING_DURATION_MS
+  vibrateRing()
   try {
     const t0 = c.currentTime + 0.05
     for (let i = 0; i < RING_CYCLES; i += 1) {

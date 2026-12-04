@@ -59,6 +59,32 @@ const NOTIF_TYPES_WITH_OWN_TOAST = new Set(['CORPORATE_CLIENT_REQUEST', 'ENTERPR
 // `admin_notification` events that are just the result of an admin's own action — refresh data, no ring.
 const SILENT_ADMIN_EVENT_TYPES = new Set(['SALARY_RELEASED_SUCCESS', 'PAYROLL_PAYMENT_VERIFIED'])
 
+/**
+ * OS-level notification that also works on mobile browsers: Android Chrome throws on `new Notification()`
+ * ("Illegal constructor") and only allows ServiceWorkerRegistration.showNotification; iOS Safari has no
+ * `Notification` at all unless the site is installed to the home screen.
+ */
+function showSystemNotification(title, body, tag) {
+  try {
+    if (typeof window === 'undefined' || typeof Notification === 'undefined') return
+    if (Notification.permission !== 'granted') return
+    const options = { body, icon: '/favicon.svg', badge: '/favicon.svg', tag: tag || undefined, vibrate: [300, 150, 300] }
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker
+        .getRegistration()
+        .then((reg) => {
+          if (reg) return reg.showNotification(title, options)
+          return new Notification(title, options)
+        })
+        .catch(() => {})
+      return
+    }
+    new Notification(title, options)
+  } catch {
+    /* notifications unsupported/blocked — the toast + ring still show */
+  }
+}
+
 export function AdminLayout() {
   const { pathname } = useLocation()
   const navigate = useNavigate()
@@ -148,9 +174,7 @@ export function AdminLayout() {
           duration: 6000,
         })
       }
-      if (typeof window !== 'undefined' && 'Notification' in window && window.Notification.permission === 'granted') {
-        new window.Notification(newNotif?.title || 'Staffivaa', { body: newNotif?.body || '' })
-      }
+      showSystemNotification(newNotif?.title || 'Staffivaa', newNotif?.body || '', `notif-${newNotif?._id || ''}`)
     }
     const onIndividualRequest = () => ringAndRefresh()
     const onCorporateRequest = (payload) => {
@@ -333,7 +357,8 @@ export function AdminLayout() {
         console.log(`[AdminLayout Push] Dropped cross-role / cross-user push: targetRole=${targetRole}, currentRole=${currentRole}`);
         return;
       }
-      if (payload?.notification && Notification.permission === 'granted') {
+      // iOS Safari (outside an installed PWA) has no `Notification` global at all — guard before touching it.
+      if (payload?.notification && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
         if ('serviceWorker' in navigator) {
           navigator.serviceWorker.ready.then((registration) => {
             registration.showNotification(payload.notification.title || 'Staffivaa Admin', {
