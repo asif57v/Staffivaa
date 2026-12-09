@@ -9,15 +9,21 @@ let master = null
 let unlockBound = false
 let ringingUntil = 0
 let pendingRing = false // a request arrived while audio was still locked by the browser
+let ringBus = null // gain node of the ring that is playing now; disconnecting it silences the ring at once
+let ringStartedAt = 0
 
-const RING_CYCLES = 5 // number of ring bursts
+const RING_CYCLES = 20 // number of ring bursts (~30s in total)
 const CYCLE_GAP = 1.5 // seconds between the start of each burst
 const BEEPS_PER_CYCLE = 6 // alternating high/low beeps in one burst
 const BEEP_LEN = 0.16
 const BEEP_STEP = 0.19
 const PEAK_GAIN = 0.9 // per-beep loudness (master compressor keeps it from clipping)
 
-// Total ring length in ms (~7.5s) — used so overlapping events don't stack rings on top of each other.
+// A tap/click/key press silences a ring that has been playing at least this long (like answering a phone).
+// The delay stops the same tap that unlocked audio and started a pending ring from cancelling it right away.
+const TAP_TO_SILENCE_AFTER_MS = 1000
+
+// Total ring length in ms (~30s) — used so overlapping events don't stack rings on top of each other.
 const RING_DURATION_MS = Math.ceil(((RING_CYCLES - 1) * CYCLE_GAP + BEEPS_PER_CYCLE * BEEP_STEP + 0.2) * 1000)
 
 function getContext() {
@@ -94,6 +100,10 @@ export function bindAdminRingUnlock() {
   if (typeof window === 'undefined' || unlockBound) return
   unlockBound = true
   const unlock = () => {
+    if (ringBus && Date.now() - ringStartedAt > TAP_TO_SILENCE_AFTER_MS) {
+      stopAdminRing()
+      return
+    }
     try {
       const c = getContext()
       if (!c) return
@@ -127,13 +137,13 @@ export function bindAdminRingUnlock() {
 }
 
 /** One beep = a sine fundamental + a quieter square overtone, which sounds much louder/brighter than a pure sine. */
-function beep(c, startAt, freq, duration) {
+function beep(c, startAt, freq, duration, dest = master) {
   const gain = c.createGain()
   gain.gain.setValueAtTime(0.0001, startAt)
   gain.gain.exponentialRampToValueAtTime(PEAK_GAIN, startAt + 0.015)
   gain.gain.setValueAtTime(PEAK_GAIN, startAt + duration - 0.04)
   gain.gain.exponentialRampToValueAtTime(0.0001, startAt + duration)
-  gain.connect(master)
+  gain.connect(dest)
 
   const sine = c.createOscillator()
   sine.type = 'sine'
@@ -154,8 +164,27 @@ function beep(c, startAt, freq, duration) {
   square.stop(startAt + duration + 0.02)
 }
 
+/** Silences the ring on this device right away. */
+export function stopAdminRing() {
+  ringingUntil = 0
+  pendingRing = false
+  if (ringBus) {
+    try {
+      ringBus.disconnect()
+    } catch {
+      /* ignore */
+    }
+    ringBus = null
+  }
+  try {
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') navigator.vibrate(0)
+  } catch {
+    /* ignore */
+  }
+}
+
 /**
- * Rings 5 times (two-tone bursts, ~7.5s total), louder than a plain chime.
+ * Rings 20 times (two-tone bursts, ~30s total), louder than a plain chime. A tap/click/key press silences it.
  * If several requests arrive while it is already ringing, the current ring simply continues (no stacking).
  */
 export function playAdminRing() {
@@ -201,15 +230,23 @@ function vibrateRing() {
 function scheduleRing(c) {
   if (Date.now() < ringingUntil) return
   ringingUntil = Date.now() + RING_DURATION_MS
+  ringStartedAt = Date.now()
   vibrateRing()
   try {
+    const bus = c.createGain()
+    bus.gain.setValueAtTime(1, c.currentTime)
+    bus.connect(master)
+    ringBus = bus
     const t0 = c.currentTime + 0.05
     for (let i = 0; i < RING_CYCLES; i += 1) {
       const t = t0 + i * CYCLE_GAP
       for (let j = 0; j < BEEPS_PER_CYCLE; j += 1) {
-        beep(c, t + j * BEEP_STEP, j % 2 === 0 ? 880 : 1174.66, BEEP_LEN)
+        beep(c, t + j * BEEP_STEP, j % 2 === 0 ? 880 : 1174.66, BEEP_LEN, bus)
       }
     }
+    setTimeout(() => {
+      if (ringBus === bus) ringBus = null
+    }, RING_DURATION_MS)
   } catch {
     /* audio blocked or unsupported — the toast/notification still shows */
   }

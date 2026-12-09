@@ -15,6 +15,74 @@ firebase.initializeApp(firebaseConfig);
 
 const messaging = firebase.messaging();
 
+/*
+ * Admin "ring" while Chrome is killed / in the background / the phone is locked.
+ * A service worker cannot play audio, so the ring is made by re-alerting the same notification
+ * (same tag + renotify: true → sound + vibration again) every ADMIN_RING_INTERVAL_MS until
+ * ADMIN_RING_DURATION_MS has passed, or the admin taps / swipes the notification away.
+ */
+const ADMIN_RING_DURATION_MS = 30000;
+const ADMIN_RING_INTERVAL_MS = 4000;
+const ADMIN_RING_VIBRATE = [1000, 500, 1000, 500, 1000];
+// Results of an admin's own action — show, but don't ring.
+const ADMIN_SILENT_TYPES = ['SALARY_RELEASED_SUCCESS', 'PAYROLL_PAYMENT_VERIFIED'];
+
+let adminRingId = 0; // a newer alert takes over; older loops stop repeating
+const stoppedAdminRingTags = new Set();
+
+function waitMs(ms) {
+  return new Promise(function(resolve) {
+    setTimeout(resolve, ms);
+  });
+}
+
+function hasVisibleAdminTab() {
+  return clients.matchAll({ type: 'window', includeUncontrolled: true }).then(function(windowClients) {
+    return windowClients.some(function(client) {
+      try {
+        return client.visibilityState === 'visible' && new URL(client.url).pathname.startsWith('/admin');
+      } catch (e) {
+        return false;
+      }
+    });
+  });
+}
+
+function notificationStillShown(tag) {
+  return self.registration.getNotifications({ tag: tag }).then(function(list) {
+    return list.length > 0;
+  });
+}
+
+/** Re-alerts the notification `tag` until time is up, it is dismissed, a newer alert arrives, or the admin opens the panel. */
+function ringAdminNotification(title, options) {
+  const myId = ++adminRingId;
+  const tag = options.tag;
+  stoppedAdminRingTags.delete(tag);
+  const endAt = Date.now() + ADMIN_RING_DURATION_MS;
+
+  function loop() {
+    if (Date.now() + ADMIN_RING_INTERVAL_MS > endAt) return Promise.resolve();
+    return waitMs(ADMIN_RING_INTERVAL_MS).then(function() {
+      if (myId !== adminRingId || stoppedAdminRingTags.has(tag)) return;
+      return Promise.all([notificationStillShown(tag), hasVisibleAdminTab()]).then(function(results) {
+        const stillShown = results[0];
+        const adminLooking = results[1];
+        if (!stillShown || adminLooking) return;
+        return self.registration.showNotification(title, options).then(loop);
+      });
+    });
+  }
+
+  return self.registration.showNotification(title, options).then(loop).catch(function(err) {
+    console.warn('[firebase-messaging-sw.js] admin ring stopped:', err);
+  });
+}
+
+self.addEventListener('notificationclose', function(event) {
+  if (event.notification && event.notification.tag) stoppedAdminRingTags.add(event.notification.tag);
+});
+
 messaging.onBackgroundMessage(function(payload) {
   console.log('[firebase-messaging-sw.js] Received background message ', payload);
   const data = payload.data || {};
@@ -43,10 +111,7 @@ messaging.onBackgroundMessage(function(payload) {
       })
     : Promise.resolve();
 
-  // If FCM already attached a `notification` payload, the browser may display it
-  // automatically. Still call showNotification for data-only / OEM cases so the
-  // tray is never empty on mobile Chrome.
-  const show = self.registration.showNotification(notificationTitle, {
+  const options = {
     body: notificationBody,
     icon: '/logo.png',
     badge: '/favicon.svg',
@@ -54,17 +119,25 @@ messaging.onBackgroundMessage(function(payload) {
     renotify: true,
     requireInteraction: isJobAlert || isAdminAlert,
     silent: false,
-    vibrate: isAdminAlert ? [800, 300, 800, 300, 800, 300, 800] : [300, 150, 300],
+    vibrate: isAdminAlert ? ADMIN_RING_VIBRATE : [300, 150, 300],
     data: {
       ...data,
       title: notificationTitle,
       body: notificationBody,
     },
-  });
+  };
+
+  // Admin pushes are data-only (see backend notificationService), so this is the only notification shown.
+  // The returned promise keeps the service worker alive while it keeps ringing.
+  const show =
+    isAdminAlert && ADMIN_SILENT_TYPES.indexOf(notifType) === -1
+      ? ringAdminNotification(notificationTitle, options)
+      : self.registration.showNotification(notificationTitle, options);
   return Promise.all([show, ringOpenAdminTabs.catch(function() {})]);
 });
 
 self.addEventListener('notificationclick', function(event) {
+  if (event.notification.tag) stoppedAdminRingTags.add(event.notification.tag);
   event.notification.close();
   const notifData = (event.notification && event.notification.data) || {};
   let targetUrl = notifData.url || '/app/jobs';

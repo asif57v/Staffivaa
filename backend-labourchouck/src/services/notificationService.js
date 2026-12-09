@@ -260,14 +260,25 @@ export const sendNotificationToUser = async (userId, title, body, data = {}) => 
       'mobile',
     );
 
+    // Admin web pushes are data-only: with a `notification` field the browser/Firebase SDK shows its own one-shot
+    // notification, and the service worker could not turn it into a repeating ring while Chrome is killed.
+    // Data-only lets firebase-messaging-sw.js show the notification itself and re-alert it like a phone ring.
+    const isAdminRecipient = recipientRole === 'admin';
     const webResult = await sendBatches(
-      (batch) => ({
-        notification: { title: safeTitle, body: safeBody },
-        data: stringifiedData,
-        android: androidBlock(safeTitle, safeBody, notifType, stringifiedData),
-        webpush: webPushBlock(safeTitle, safeBody, stringifiedData),
-        tokens: batch,
-      }),
+      (batch) =>
+        isAdminRecipient
+          ? {
+              data: stringifiedData,
+              webpush: { headers: { Urgency: 'high', TTL: '86400' } },
+              tokens: batch,
+            }
+          : {
+              notification: { title: safeTitle, body: safeBody },
+              data: stringifiedData,
+              android: androidBlock(safeTitle, safeBody, notifType, stringifiedData),
+              webpush: webPushBlock(safeTitle, safeBody, stringifiedData),
+              tokens: batch,
+            },
       webTokens,
       userId,
       notifType,
