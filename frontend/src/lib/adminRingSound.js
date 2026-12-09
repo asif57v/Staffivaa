@@ -37,8 +37,56 @@ function getContext() {
     master.gain.setValueAtTime(1, ctx.currentTime)
     master.connect(comp)
     comp.connect(ctx.destination)
+    ctx.onstatechange = notifyStateChange
   }
   return ctx
+}
+
+const STATE_EVENT = 'admin-ring-state'
+
+function notifyStateChange() {
+  try {
+    window.dispatchEvent(new CustomEvent(STATE_EVENT, { detail: { unlocked: isAdminRingUnlocked() } }))
+  } catch {
+    /* ignore */
+  }
+}
+
+/** True when the browser currently allows the ring to play (Chrome blocks audio until the admin clicks once). */
+export function isAdminRingUnlocked() {
+  const c = getContext()
+  return Boolean(c && c.state === 'running')
+}
+
+/** Subscribe to lock/unlock changes. Returns an unsubscribe function. */
+export function onAdminRingStateChange(cb) {
+  if (typeof window === 'undefined') return () => {}
+  const handler = (e) => cb(Boolean(e.detail?.unlocked))
+  window.addEventListener(STATE_EVENT, handler)
+  return () => window.removeEventListener(STATE_EVENT, handler)
+}
+
+/**
+ * Called from the "Turn on ring" button: unlocks audio inside the click and plays one short beep
+ * so the admin hears that it works.
+ */
+export function unlockAdminRing() {
+  const c = getContext()
+  if (!c) return Promise.resolve(false)
+  return c
+    .resume()
+    .then(() => {
+      if (c.state !== 'running') return false
+      if (pendingRing) {
+        pendingRing = false
+        scheduleRing(c)
+      } else {
+        beep(c, c.currentTime + 0.05, 880, BEEP_LEN)
+      }
+      notifyStateChange()
+      return true
+    })
+    .catch(() => false)
 }
 
 /** Call once (e.g. when the admin layout mounts) so the first ring isn't blocked by autoplay rules. */

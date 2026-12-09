@@ -122,7 +122,7 @@ async function uploadToken(token, deviceType, accessToken, userId, role) {
   }
 }
 
-async function syncNativeToken({ accessToken, role, userId, force = false } = {}) {
+async function syncNativeToken({ accessToken, role, userId, force = false, forceUpload = false } = {}) {
   let nativeToken = readNativeFcmToken()
   if (!nativeToken && isNativeAppShell()) {
     console.log('[Push] Waiting for Flutter native FCM token…')
@@ -133,13 +133,13 @@ async function syncNativeToken({ accessToken, role, userId, force = false } = {}
   // Native Flutter tokens always belong in the mobile bucket.
   const deviceType = 'mobile'
   persistLocalToken(nativeToken, { role, native: true })
-  if (shouldUpload(nativeToken, deviceType, userId, role, force)) {
+  if (shouldUpload(nativeToken, deviceType, userId, role, force || forceUpload)) {
     await uploadToken(nativeToken, deviceType, accessToken, userId, role)
   }
   return nativeToken
 }
 
-async function syncWebToken({ accessToken, role, userId, force = false, deviceType } = {}) {
+async function syncWebToken({ accessToken, role, userId, force = false, forceUpload = false, deviceType } = {}) {
   if (!('Notification' in window)) {
     console.warn('[Push] Notification API unavailable on this device')
     return null
@@ -164,13 +164,17 @@ async function syncWebToken({ accessToken, role, userId, force = false, deviceTy
   // even inside a WebView fallback (native Flutter tokens use syncNativeToken).
   const resolvedDeviceType = deviceType || 'web'
   persistLocalToken(webToken, { role, native: false })
-  if (shouldUpload(webToken, resolvedDeviceType, userId, role, force)) {
+  if (shouldUpload(webToken, resolvedDeviceType, userId, role, force || forceUpload)) {
     await uploadToken(webToken, resolvedDeviceType, accessToken, userId, role)
   }
   return webToken
 }
 
-async function runSyncPushToken({ accessToken, role, userId, force = false } = {}) {
+// `force` = get a brand-new token from Firebase AND upload it.
+// `forceUpload` = keep the current token but always re-send it to the backend. The backend may have
+// dropped it (stale cleanup, another account on this browser) while the local "already synced" cache
+// still says it is saved, which would otherwise leave the user with zero push tokens forever.
+async function runSyncPushToken({ accessToken, role, userId, force = false, forceUpload = false } = {}) {
   if (typeof window === 'undefined') return null
 
   const resolvedUserId = userId ?? store.getState()?.auth?.user?._id ?? null
@@ -183,6 +187,7 @@ async function runSyncPushToken({ accessToken, role, userId, force = false } = {
     role: resolvedRole,
     userId: resolvedUserId,
     force,
+    forceUpload,
   })
   if (nativeToken) return nativeToken
 
@@ -198,6 +203,7 @@ async function runSyncPushToken({ accessToken, role, userId, force = false } = {
     role: resolvedRole,
     userId: resolvedUserId,
     force,
+    forceUpload,
     // Phone Chrome / desktop browser / WebView fallback → always web bucket
     deviceType: 'web',
   })

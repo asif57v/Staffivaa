@@ -28,7 +28,13 @@ import { isRoleMatch } from '../lib/roleUtils.js'
 import { useDispatch } from 'react-redux'
 import toast from 'react-hot-toast'
 import { connectSocket } from '../services/socket.js'
-import { bindAdminRingUnlock, playAdminRing } from '../lib/adminRingSound.js'
+import {
+  bindAdminRingUnlock,
+  isAdminRingUnlocked,
+  onAdminRingStateChange,
+  playAdminRing,
+  unlockAdminRing,
+} from '../lib/adminRingSound.js'
 import {
   workforceApi,
   useGetNotificationsQuery,
@@ -91,6 +97,13 @@ export function AdminLayout() {
   const dispatch = useDispatch()
   const { user, token, logout } = useAuth()
   const reduce = useReducedMotion()
+
+  // Chrome blocks sound until the admin clicks the page at least once after loading it. Show a banner until then.
+  const [ringUnlocked, setRingUnlocked] = useState(() => isAdminRingUnlocked())
+  useEffect(() => {
+    setRingUnlocked(isAdminRingUnlocked())
+    return onAdminRingStateChange(setRingUnlocked)
+  }, [])
 
   const [collapsed, setCollapsed] = useState(() => {
     try {
@@ -330,9 +343,22 @@ export function AdminLayout() {
   useEffect(() => {
     if (!user || !token) return
 
-    syncPushToken({ accessToken: token, role: user?.role, userId: user?._id }).catch((err) =>
-      console.error('FCM sync failed in AdminLayout:', err),
-    )
+    // Admin must always have a live push token on the server — that is the only way the phone gets the
+    // alert while it is locked / the browser is in the background. Re-send it on every load and whenever
+    // the admin comes back to the tab, instead of trusting the local "already synced" cache.
+    const resyncPush = () =>
+      syncPushToken({ accessToken: token, role: user?.role, userId: user?._id, forceUpload: true }).catch((err) =>
+        console.error('FCM sync failed in AdminLayout:', err),
+      )
+    resyncPush()
+    let lastResyncAt = Date.now()
+    const onVisible = () => {
+      if (document.visibilityState !== 'visible') return
+      if (Date.now() - lastResyncAt < 60_000) return
+      lastResyncAt = Date.now()
+      resyncPush()
+    }
+    document.addEventListener('visibilitychange', onVisible)
 
     const stopNativeListener = listenForNativeFcmToken(() => {
       syncPushToken({
@@ -357,6 +383,8 @@ export function AdminLayout() {
         console.log(`[AdminLayout Push] Dropped cross-role / cross-user push: targetRole=${targetRole}, currentRole=${currentRole}`);
         return;
       }
+      // Ring here too, in case the socket event did not arrive. playAdminRing() ignores repeat calls while it is already ringing.
+      if (!SILENT_ADMIN_EVENT_TYPES.has(String(payload?.data?.type || '').toUpperCase())) playAdminRing()
       // iOS Safari (outside an installed PWA) has no `Notification` global at all — guard before touching it.
       if (payload?.notification && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
         if ('serviceWorker' in navigator) {
@@ -380,6 +408,13 @@ export function AdminLayout() {
       if (event.data && event.data.type === 'NAVIGATE_TO_URL' && event.data.url) {
         navigate(event.data.url)
       }
+      // The tab is in the background, so the push went to the service worker, which can't play audio and asks this tab to ring.
+      if (event.data && event.data.type === 'ADMIN_RING') {
+        if (!SILENT_ADMIN_EVENT_TYPES.has(String(event.data.data?.type || '').toUpperCase())) {
+          playAdminRing()
+          dispatch(workforceApi.util.invalidateTags(['AdminDashboard', 'Notifications']))
+        }
+      }
     }
 
     if ('serviceWorker' in navigator) {
@@ -387,13 +422,14 @@ export function AdminLayout() {
     }
 
     return () => {
+      document.removeEventListener('visibilitychange', onVisible)
       stopNativeListener()
       window.removeEventListener('fcm-foreground-message', handleFcmMessage)
       if ('serviceWorker' in navigator) {
         navigator.serviceWorker.removeEventListener('message', handleServiceWorkerMessage)
       }
     }
-  }, [user?._id, user?.role, token, navigate])
+  }, [user?._id, user?.role, token, navigate, dispatch])
   useEffect(() => {
     function handlePointerDown(e) {
       if (profileRef.current && !profileRef.current.contains(e.target)) setProfileOpen(false)
@@ -876,6 +912,17 @@ export function AdminLayout() {
             </div>
           </div>
         </header>
+
+        {!ringUnlocked ? (
+          <button
+            type="button"
+            onClick={() => unlockAdminRing().then(setRingUnlocked)}
+            className="flex w-full shrink-0 items-center justify-center gap-2 border-b border-amber-200 bg-amber-50 px-4 py-2 text-sm font-medium text-amber-900 hover:bg-amber-100"
+          >
+            <Bell className="h-4 w-4" aria-hidden="true" />
+            Ring sound is off. Chrome needs one click before it can ring for new requests. Click here to turn it on.
+          </button>
+        ) : null}
 
         <main
           className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden p-4 md:p-6 lg:p-8"

@@ -22,23 +22,46 @@ messaging.onBackgroundMessage(function(payload) {
   const notificationBody = data.body || data.message || payload.notification?.body || '';
   const notifType = String(data.type || '').toUpperCase();
   const isJobAlert = notifType === 'NEW_ORDER' || notifType === 'BOOKING_CREATED';
+  // Admin alerts behave like a ring while the phone is locked / the browser is in the background:
+  // long vibration, system notification sound (silent: false), and they stay until dismissed.
+  const isAdminAlert = String(data.recipientRole || data.role || '').toLowerCase() === 'admin';
+
+  // A service worker cannot play audio. If an admin tab is open (but hidden / in the background, which is
+  // why FCM came here instead of the page), ask it to play the ring. Covers the case where that tab's
+  // socket dropped (e.g. after the laptop slept) and so never got the live event.
+  const ringOpenAdminTabs = isAdminAlert
+    ? clients.matchAll({ type: 'window', includeUncontrolled: true }).then((windowClients) => {
+        windowClients.forEach((client) => {
+          try {
+            if (new URL(client.url).pathname.startsWith('/admin')) {
+              client.postMessage({ type: 'ADMIN_RING', data: data });
+            }
+          } catch (e) {
+            /* ignore */
+          }
+        });
+      })
+    : Promise.resolve();
 
   // If FCM already attached a `notification` payload, the browser may display it
   // automatically. Still call showNotification for data-only / OEM cases so the
   // tray is never empty on mobile Chrome.
-  return self.registration.showNotification(notificationTitle, {
+  const show = self.registration.showNotification(notificationTitle, {
     body: notificationBody,
     icon: '/logo.png',
     badge: '/favicon.svg',
     tag: 'staffivaa-notif-' + String(data.relatedId || data.assignmentId || data.type || notificationTitle),
     renotify: true,
-    requireInteraction: isJobAlert,
+    requireInteraction: isJobAlert || isAdminAlert,
+    silent: false,
+    vibrate: isAdminAlert ? [800, 300, 800, 300, 800, 300, 800] : [300, 150, 300],
     data: {
       ...data,
       title: notificationTitle,
       body: notificationBody,
     },
   });
+  return Promise.all([show, ringOpenAdminTabs.catch(function() {})]);
 });
 
 self.addEventListener('notificationclick', function(event) {

@@ -95,6 +95,8 @@ function stringifyData(title, body, userId, recipientRole, data = {}) {
 }
 
 function webPushBlock(safeTitle, safeBody, stringifiedData) {
+  // Admin alerts act like a ring on a locked phone / backgrounded browser: long vibration + sound.
+  const isAdmin = String(stringifiedData.recipientRole || stringifiedData.role || '').toLowerCase() === 'admin';
   return {
     headers: { Urgency: 'high', TTL: '86400' },
     notification: {
@@ -103,6 +105,8 @@ function webPushBlock(safeTitle, safeBody, stringifiedData) {
       icon: assetUrl('/logo.png'),
       badge: assetUrl('/favicon.svg'),
       requireInteraction: true,
+      silent: false,
+      ...(isAdmin && { vibrate: [800, 300, 800, 300, 800, 300, 800] }),
     },
     fcmOptions: {
       link: stringifiedData.url || '/',
