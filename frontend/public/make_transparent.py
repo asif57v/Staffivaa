@@ -1,6 +1,8 @@
 from PIL import Image
 import numpy as np
 
+import utils.transport
+import utils.session
 img = Image.open('logo-interlock.png').convert('RGBA')
 data = np.array(img)
 
